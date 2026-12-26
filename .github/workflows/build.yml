@@ -52,8 +52,8 @@ jobs:
         with:
           name: pocket-for-linux-linux-x64
           path: |
-            app/src-tauri/target/release/bundle/deb/*.deb
-            app/src-tauri/target/release/bundle/appimage/*.AppImage
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
 
   release:
