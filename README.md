@@ -1,9 +1,26 @@
 # Pocket for Linux
 
-Meeting capture + upload companion for [Pocket](https://www.heypocket.com/) on Linux.
-Record your microphone **and desktop/system audio** (Google Meet, Zoom, Teams — anything you
-hear), then upload it to Pocket through their official public API so it gets transcribed,
-summarized, and synced to your Pocket device, phone, and web app like any desktop-app recording.
+A thin, native-feeling **desktop app for [Pocket](https://www.heypocket.com/) on Linux** (Tauri 2),
+plus a script-only fallback. Sign in with your Pocket user API key, sync all your meetings, and
+read transcripts, summaries, and action items locally — no macOS, no Windows, no Wine.
+
+## Desktop app (recommended)
+
+```bash
+# from a release (once available) or build it yourself:
+cargo tauri build        # produces .deb and AppImage
+```
+
+- **Login** — paste your Pocket user API key (`pk_…`, `recordings:write` scope); it's stored
+  locally with `0600` permissions and sent only to Pocket's official API.
+- **Sync** — walks every page of your recordings into a local cache, so browsing works offline.
+- **Read** — transcripts (with speakers), summaries, and action items in a clean reading view.
+
+## Script-only capture (`pocket-linux.sh`)
+
+The original workflow: record your microphone **and desktop/system audio** (Google Meet, Zoom,
+Teams — anything you hear) via the PulseAudio/PipeWire `.monitor` source, then upload through
+Pocket's public API so it gets transcribed/summarized and synced to your device and apps.
 
 ## Why not a Granola-for-Linux-style rebuild?
 
