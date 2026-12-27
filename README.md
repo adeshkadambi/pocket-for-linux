@@ -4,6 +4,14 @@ A thin, native-feeling **desktop app for [Pocket](https://www.heypocket.com/) on
 plus a script-only fallback. Sign in with your Pocket user API key, sync all your meetings, and
 read transcripts, summaries, and action items locally — no macOS, no Windows, no Wine.
 
+| Sign in | Library | Transcript |
+|---|---|---|
+| ![Sign-in screen](docs/screenshot-login.png) | ![Meeting library](docs/screenshot-library.png) | ![Transcript view](docs/screenshot-transcript.png) |
+
+Structured summaries (overview / key points / decisions) render natively too:
+
+![Structured summary](docs/screenshot-structured-summary.png)
+
 ## Desktop app (recommended)
 
 ```bash

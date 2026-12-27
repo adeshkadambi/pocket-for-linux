@@ -14,6 +14,12 @@ function fmtDuration(secs) {
   return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
+function fmtTimestamp(secs) {
+  if (typeof secs !== "number" || secs < 0) return "";
+  const s = Math.floor(secs);
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
 function fmtDate(iso) {
   if (!iso) return "";
   const d = new Date(iso);
@@ -166,7 +172,8 @@ function renderValue(container, v, opts = {}) {
           if (seg.start != null && !opts.noTime) {
             const ts = document.createElement("span");
             ts.className = "ts";
-            ts.textContent = fmtDuration(seg.start) || `${seg.start}`;
+            ts.textContent = fmtTimestamp(seg.start) || String(seg.start);
+            line.appendChild(ts);
           }
           const txt = document.createElement("span");
           txt.textContent = seg.text ?? seg.content ?? seg.summary ?? seg.title ?? JSON.stringify(seg);
@@ -256,10 +263,12 @@ async function openRecording(id) {
 
   const d = await invoke("recording_detail", { id });
   const r = d.recording || {};
-  $("d-title").textContent = r.title || "(untitled)";
-  $("d-meta").textContent = [fmtDate(r.created_at), fmtDuration(r.duration)].filter(Boolean).join(" · ");
+  // Detail fields are flattened at the top level (id/title alongside
+  // transcript/summary/...), so the whole object is the body.
+  const body = d.body || d;
+  $("d-title").textContent = r.title || d.title || "(untitled)";
+  $("d-meta").textContent = [fmtDate(r.created_at || d.created_at), fmtDuration(r.duration || d.duration)].filter(Boolean).join(" · ");
 
-  const body = d.body || {};
   const summary = findField(body, ["summary", "notes", "recap"]);
   if (summary) {
     const sec = section("Summary");
@@ -278,7 +287,7 @@ async function openRecording(id) {
     renderValue(sec, transcript, { speakers: true });
     $("d-transcript").replaceChildren(sec);
   }
-  if (body.offline) {
+  if (d.offline || body.offline) {
     const sec = section("Offline");
     sec.appendChild(textCard("Showing cached information (could not reach Pocket — check your connection)."));
     $("d-summary").replaceChildren(sec);
