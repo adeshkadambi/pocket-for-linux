@@ -259,7 +259,7 @@ async fn record_start(
 
 fn stop_child(child: &Child) -> std::io::Result<()> {
     // SIGINT lets parecord finalize the WAV header cleanly.
-    unsafe { libc::kill(child.id(), libc::SIGINT) };
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
     Ok(())
 }
 
@@ -328,9 +328,7 @@ async fn record_stop(app: AppHandle, state: State<'_, AppState>) -> Result<Uploa
 
     // Keep the uploaded file; clean up the intermediate WAVs.
     let _ = std::fs::remove_file(&rec.mic_wav);
-    if let Some(sys) = &rec.sys_wav {
-        let _ = std::fs::remove_file(sys);
-    }
+    let _ = std::fs::remove_file(&rec.sys_wav);
 
     Ok(UploadReport {
         recording_id: rid,
