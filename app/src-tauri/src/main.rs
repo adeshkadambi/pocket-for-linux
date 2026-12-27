@@ -2,11 +2,25 @@
 
 use pocket_core::{self as core, Client, Recording, RecordingDetail};
 use std::path::PathBuf;
+use std::process::Child;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 struct AppState {
     client: Mutex<Option<Arc<Client>>>,
+    recording: Mutex<Option<LiveRecording>>,
+}
+
+struct LiveRecording {
+    mic: Child,
+    sys: Option<Child>,
+    mic_wav: PathBuf,
+    sys_wav: PathBuf,
+    work_dir: PathBuf,
+    title: String,
+    started: Instant,
+    system_source: Option<String>,
 }
 
 fn api_base() -> String {
@@ -173,6 +187,159 @@ fn chrono_now() -> String {
     format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
+#[derive(serde::Serialize)]
+struct RecordInfo {
+    mic_source: String,
+    system_source: Option<String>,
+}
+
+/// Start capturing the microphone (and, when available, the system-audio
+/// monitor) with parecord. `record_stop` mixes and uploads.
+#[tauri::command]
+async fn record_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    title: Option<String>,
+) -> Result<RecordInfo, String> {
+    let mut guard = state.recording.lock().map_err(|e| e.to_string())?;
+    if guard.is_some() {
+        return Err("a recording is already in progress".into());
+    }
+    let (mic_source, system_source) =
+        core::audio::detect_sources().map_err(|e| e.to_string())?;
+
+    let dir = cache_dir(&app)?.join("recordings");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mic_wav = dir.join(format!("mic-{ts}.wav"));
+    let sys_wav = dir.join(format!("sys-{ts}.wav"));
+
+    let mic = std::process::Command::new("parecord")
+        .args(["--file-format=wav", &format!("--record-from={mic_source}")])
+        .arg(&mic_wav)
+        .spawn()
+        .map_err(|e| format!("failed to start parecord ({e}) — is pulseaudio-utils installed?"))?;
+    let sys = if let Some(src) = &system_source {
+        match std::process::Command::new("parecord")
+            .args(["--file-format=wav", &format!("--record-from={src}")])
+            .arg(&sys_wav)
+            .spawn()
+        {
+            Ok(child) => Some(child),
+            Err(e) => {
+                let _ = stop_child(&mic);
+                return Err(format!("failed to start system-audio recorder ({e})"));
+            }
+        }
+    } else {
+        None
+    };
+
+    let title = title
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| format!("Recording {ts}"));
+    *guard = Some(LiveRecording {
+        mic,
+        sys,
+        mic_wav,
+        sys_wav,
+        work_dir: dir,
+        title,
+        started: Instant::now(),
+        system_source: system_source.clone(),
+    });
+    Ok(RecordInfo {
+        mic_source,
+        system_source,
+    })
+}
+
+fn stop_child(child: &Child) -> std::io::Result<()> {
+    // SIGINT lets parecord finalize the WAV header cleanly.
+    unsafe { libc::kill(child.id(), libc::SIGINT) };
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct UploadReport {
+    recording_id: Option<String>,
+    title: String,
+    duration_secs: f64,
+    file: String,
+}
+
+/// Stop the live recording, mix mic + system tracks, and upload to Pocket.
+#[tauri::command]
+async fn record_stop(app: AppHandle, state: State<'_, AppState>) -> Result<UploadReport, String> {
+    let rec = {
+        let mut guard = state.recording.lock().map_err(|e| e.to_string())?;
+        guard
+            .take()
+            .ok_or_else(|| "no recording in progress".to_string())?
+    };
+    let _ = stop_child(&rec.mic);
+    let mic_status = rec.mic.wait().map_err(|e| e.to_string())?;
+    if let Some(sys) = &rec.sys {
+        let _ = stop_child(sys);
+        let _ = sys.wait();
+    }
+    if !mic_status.success() {
+        return Err(format!("microphone recorder exited abnormally: {mic_status}"));
+    }
+
+    let sys_wav = if let Some(sys) = &rec.sys {
+        match sys.try_wait() {
+            Ok(Some(st)) if st.success() && rec.sys_wav.exists() => Some(rec.sys_wav.clone()),
+            _ => {
+                if rec.system_source.is_some() {
+                    eprintln!("system track unusable — uploading mic only");
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    // Encoding is CPU-bound; push it off the async runtime.
+    let out_ogg = rec.work_dir.join(format!(
+        "{}.ogg",
+        rec.title.replace(['/', ':'], "-").replace(' ', "_")
+    ));
+    let mic_wav = rec.mic_wav.clone();
+    let out = out_ogg.clone();
+    let sys_for_mix = sys_wav.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        core::audio::mix_to_ogg(&mic_wav, sys_for_mix.as_deref(), &out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    let secs = core::audio::duration(&out_ogg).map_err(|e| e.to_string())?;
+    let client = client_or_err(&state)?;
+    let rid = client
+        .upload_file(&out_ogg, &rec.title, "audio/ogg", Some(secs))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // Keep the uploaded file; clean up the intermediate WAVs.
+    let _ = std::fs::remove_file(&rec.mic_wav);
+    if let Some(sys) = &rec.sys_wav {
+        let _ = std::fs::remove_file(sys);
+    }
+
+    Ok(UploadReport {
+        recording_id: rid,
+        title: rec.title,
+        duration_secs: secs,
+        file: out_ogg.display().to_string(),
+    })
+}
+
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
@@ -183,6 +350,7 @@ fn main() {
         })
         .manage(AppState {
             client: Mutex::new(None),
+            recording: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             check_login,
@@ -191,7 +359,9 @@ fn main() {
             sync,
             recordings,
             last_sync,
-            recording_detail
+            recording_detail,
+            record_start,
+            record_stop
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

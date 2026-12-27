@@ -21,36 +21,17 @@ cargo tauri build        # produces .deb and AppImage
 
 - **Login** — paste your Pocket user API key (`pk_…`, `recordings:write` scope); it's stored
   locally with `0600` permissions and sent only to Pocket's official API.
+- **Record** — one button captures your microphone **and desktop/system audio** (the PipeWire/
+  PulseAudio `.monitor` source, so everything you hear: Meet, Zoom, Teams, any app), mixes them,
+  and uploads to Pocket — no bot joins your call.
 - **Sync** — walks every page of your recordings into a local cache, so browsing works offline.
-- **Read** — transcripts (with speakers), summaries, and action items in a clean reading view.
+- **Read** — transcripts (with speakers and timestamps), summaries, and action items in a clean
+  reading view.
 
 ## Script-only capture (`pocket-linux.sh`)
 
-The original workflow: record your microphone **and desktop/system audio** (Google Meet, Zoom,
-Teams — anything you hear) via the PulseAudio/PipeWire `.monitor` source, then upload through
-Pocket's public API so it gets transcribed/summarized and synced to your device and apps.
-
-## Why not a Granola-for-Linux-style rebuild?
-
-The [Granola-for-Linux](https://github.com/tirtha4/Granola-for-Linux) trick only works because
-Granola is **Electron**: its `.dmg` ships all the app logic as portable JavaScript (`app.asar`),
-so the macOS runtime can be swapped for a Linux one.
-
-**Pocket's desktop app is not Electron — it's [Tauri](https://tauri.app/) 2.x** (verified by
-unpacking both the macOS `.dmg` and the Windows NSIS installer, v0.3.173):
-
-- No `app.asar` and no Electron framework — just two compiled Rust binaries (`Pocket`, `pocket-recorder`).
-- The frontend and all logic (Firebase auth, SQLite with encryption, upload pipeline) are compiled
-  into the machine-code binary per-platform.
-- The recorder sidecar does audio capture via `cpal` + CoreAudio taps + WebRTC audio processing and
-  encodes Opus/OGG — also compiled, closed-source.
-
-There is nothing portable to swap a Linux runtime into, so a direct rebuild is impossible without
-Pocket's source code.
-
-**But the same end result is achievable another way.** Pocket exposes an official public API
-([docs](https://docs.heypocketai.com/docs/api)) with an authenticated recording-upload endpoint
-(user API key with `recordings:write` scope). This project uses it:
+Prefer the terminal? The same capture+upload pipeline as a standalone script: start it before a
+meeting, Ctrl-C when done.
 
 ```
 Linux: parecord (mic) ─┐

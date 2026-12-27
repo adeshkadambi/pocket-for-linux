@@ -5,6 +5,8 @@
 //! deliberately tolerant: Pocket's own app is closed-source and the public API
 //! docs don't pin every field, so unknown/renamed fields must not break us.
 
+pub mod audio;
+
 use reqwest::Client as Http;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -239,6 +241,110 @@ impl Client {
     pub async fn validate(&self) -> Result<()> {
         self.list_recordings(1, 1).await.map(|_| ())
     }
+
+    /// Upload a recording: requests a pre-signed URL, then PUTs the file.
+    /// Returns the recording id when the API provides one.
+    pub async fn upload_file(
+        &self,
+        path: &Path,
+        title: &str,
+        content_type: &str,
+        duration_secs: Option<f64>,
+    ) -> Result<Option<String>> {
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "recording.ogg".to_string());
+        let recording_at = now_rfc3339();
+        let body = serde_json::json!({
+            "content_type": content_type,
+            "duration": duration_secs.unwrap_or(0.0),
+            "file_name": file_name,
+            "recording_at": recording_at,
+            "title": title,
+        });
+        let resp = self
+            .http
+            .post(format!("{}/public/recordings/upload-url", self.base))
+            .bearer_auth(&self.api_key)
+            .json(&body)
+            .send()
+            .await?;
+        let envelope = Self::parse(resp).await?;
+        if envelope.get("success") == Some(&Value::Bool(false)) {
+            let code = envelope
+                .get("error_code")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let message = envelope
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("upload-url request rejected");
+            return Err(Error::Api { code: code.to_string(), message: message.to_string() });
+        }
+        let find_str = |v: &Value, keys: &[&str]| -> Option<String> {
+            let lower = |s: &str| s.to_lowercase().replace(['-', '_'], "");
+            v.as_object().and_then(|o| {
+                o.iter()
+                    .find(|(k, _)| keys.iter().any(|key| lower(k) == lower(key)))
+                    .and_then(|(_, val)| val.as_str().map(str::to_string))
+            })
+        };
+        let scan = |v: &Value, keys: &[&str]| -> Option<String> {
+            let data = v.get("data");
+            find_str(v, keys).or_else(|| data.and_then(|d| find_str(d, keys))).or_else(|| {
+                data.and_then(|d| d.as_object())
+                    .and_then(|o| o.values().find_map(|inner| find_str(inner, keys)))
+            })
+        };
+        let upload_url = scan(
+            &envelope,
+            &["upload_url", "uploadurl", "presigned_url", "url"],
+        )
+        .ok_or_else(|| {
+            Error::Malformed(format!(
+                "no upload URL in response: {}",
+                serde_json::to_string(&envelope).unwrap_or_default()
+            ))
+        })?;
+        let bytes = std::fs::read(path)?;
+        let http = self
+            .http
+            .put(&upload_url)
+            .header("Content-Type", content_type)
+            .body(bytes)
+            .send()
+            .await?;
+        if !http.status().is_success() {
+            return Err(Error::Malformed(format!(
+                "audio upload failed with HTTP {}",
+                http.status()
+            )));
+        }
+        Ok(scan(&envelope, &["recording_id", "recordingid", "id"]))
+    }
+}
+
+/// UTC timestamp as RFC 3339, no chrono dependency.
+pub fn now_rfc3339() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if mo <= 2 { y + 1 } else { y };
+    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
 fn urlencode(s: &str) -> String {
@@ -303,7 +409,6 @@ mod tests {
         assert_eq!(page.recordings.len(), 2);
         assert_eq!(page.recordings[0].title.as_deref(), Some("Weekly sync"));
         assert_eq!(page.pagination.total_pages, 1);
-        eprintln!("[test] test arc ptr: {:p}", std::sync::Arc::as_ptr(&hits));
         assert_eq!(*hits.lock().unwrap(), 1);
     }
 
@@ -390,16 +495,91 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn upload_two_step_flow() {
+        let (addr, hits) = mock_server_fn(|addr| {
+            vec![
+                serde_json::json!({
+                    "success": true,
+                    "data": {"recording_id": "rec_new", "upload_url": format!("http://{addr}/put-here")}
+                }),
+                serde_json::json!({}),
+            ]
+        })
+        .await;
+        let c = client(&format!("http://{addr}"));
+        let dir = std::env::temp_dir().join(format!("pocket-up-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("test.ogg");
+        std::fs::write(&file, b"fake-audio-bytes").unwrap();
+        let rid = c
+            .upload_file(&file, "Test meeting", "audio/ogg", Some(61.5))
+            .await
+            .unwrap();
+        assert_eq!(rid.as_deref(), Some("rec_new"));
+        assert_eq!(*hits.lock().unwrap(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn upload_url_extraction_variants() {
+        for (url_key, id_key) in [
+            ("upload_url", "recording_id"),
+            ("uploadUrl", "id"),
+            ("presigned_url", "recordingId"),
+        ] {
+            let (addr, hits) = mock_server_fn(move |addr| {
+                vec![
+                    serde_json::json!({
+                        "success": true,
+                        "data": {url_key: format!("http://{addr}/put"), id_key: "r9"}
+                    }),
+                    serde_json::json!({}),
+                ]
+            })
+            .await;
+            let c = client(&format!("http://{addr}"));
+            let dir = std::env::temp_dir().join(format!(
+                "pocket-up-variant-{}-{}",
+                std::process::id(),
+                url_key
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("t.ogg");
+            std::fs::write(&file, b"x").unwrap();
+            let rid = c.upload_file(&file, "t", "audio/ogg", None).await.unwrap();
+            assert_eq!(rid.as_deref(), Some("r9"), "variant {url_key}");
+            assert_eq!(*hits.lock().unwrap(), 2);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     // --- minimal mock: serves canned JSON bodies in order, counts requests ---
+    async fn mock_server_fn(
+        build: impl FnOnce(std::net::SocketAddr) -> Vec<serde_json::Value>,
+    ) -> (std::net::SocketAddr, std::sync::Arc<std::sync::Mutex<usize>>) {
+        // Bind first so `build` can embed the address into its canned bodies.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bodies = build(addr);
+        spawn_mock(listener, bodies).await
+    }
+
     async fn mock_server(
         bodies: Vec<serde_json::Value>,
     ) -> (std::net::SocketAddr, std::sync::Arc<std::sync::Mutex<usize>>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        spawn_mock(listener, bodies).await
+    }
+
+    async fn spawn_mock(
+        listener: tokio::net::TcpListener,
+        bodies: Vec<serde_json::Value>,
+    ) -> (std::net::SocketAddr, std::sync::Arc<std::sync::Mutex<usize>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let addr = listener.local_addr().unwrap();
         let hits = std::sync::Arc::new(std::sync::Mutex::new(0usize));
         let hits_clone = hits.clone();
-        eprintln!("[mock] server arc ptr: {:p}", std::sync::Arc::as_ptr(&hits));
         tokio::spawn(async move {
             let mut iter = bodies.into_iter();
             loop {
@@ -426,7 +606,6 @@ mod tests {
                     }
                     if let Some(body) = body {
                         *hits.lock().unwrap() += 1;
-                        eprintln!("[mock] served body, hits now {} (ptr {:p})", hits.lock().unwrap(), std::sync::Arc::as_ptr(&hits));
                         let bytes = serde_json::to_vec(&body).unwrap();
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

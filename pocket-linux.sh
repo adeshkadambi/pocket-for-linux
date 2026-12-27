@@ -2,17 +2,10 @@
 # Pocket for Linux — meeting capture + upload companion for the Pocket AI app.
 #
 # Pocket (heypocket.com) ships its desktop recorder only for macOS/Windows.
-# It is a compiled Tauri/Rust app — NOT Electron — so it cannot be re-hosted
-# on Linux the way Granola-for-Linux does. This script fills the gap using
-# Pocket's official public API:
-#
-#   1. Record your microphone AND desktop/system audio locally via the
-#      PulseAudio/PipeWire ".monitor" source, which captures everything you
-#      hear (Google Meet, Zoom, Teams, any app) without touching your call.
-#   2. Mix both tracks and encode them.
-#   3. Upload via https://public.heypocketai.com/api/v1 so Pocket
-#      transcribes/summarizes it like a desktop-app recording. It then
-#      appears in your Pocket web/mobile apps and syncs to your device.
+# This script records your microphone AND desktop/system audio locally via the
+# PulseAudio/PipeWire ".monitor" source, which captures everything you
+# hear (Google Meet, Zoom, Teams, any app), then uploads it through Pocket's
+# official public API.
 #
 # One-time setup:
 #   mkdir -p ~/.config

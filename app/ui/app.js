@@ -67,6 +67,60 @@ $("logout-btn").addEventListener("click", async () => {
   await refreshLogin();
 });
 
+// ------------------------------------------------------------------ recording
+
+let recActive = false;
+let recT0 = 0;
+let recTick = null;
+
+function recLabel() {
+  const s = Math.floor((Date.now() - recT0) / 1000);
+  const mm = String(Math.floor(s / 60)).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return `■ Stop — recording ${mm}:${ss}`;
+}
+
+$("record-btn").addEventListener("click", async () => {
+  const btn = $("record-btn");
+  if (!recActive) {
+    btn.disabled = true;
+    try {
+      const info = await invoke("record_start", { title: null });
+      recActive = true;
+      recT0 = Date.now();
+      btn.classList.add("active");
+      recTick = setInterval(() => { btn.textContent = recLabel(); }, 500);
+      btn.textContent = recLabel();
+      $("sync-status").textContent =
+        `Recording mic${info.system_source ? " + system audio" : " only"}…`;
+    } catch (e) {
+      alert(`Could not start recording: ${e}`);
+    } finally {
+      btn.disabled = false;
+    }
+  } else {
+    btn.disabled = true;
+    clearInterval(recTick);
+    btn.textContent = "Mixing + uploading…";
+    try {
+      const report = await invoke("record_stop");
+      $("sync-status").textContent =
+        `Uploaded "${report.title}" (${Math.round(report.duration_secs / 60)} min) — processing…`;
+      const syncReport = await invoke("sync");
+      $("sync-status").textContent = `Synced ${syncReport.count} recordings`;
+      await loadRecordings();
+    } catch (e) {
+      $("sync-status").textContent = "";
+      alert(`Recording failed: ${e}`);
+    } finally {
+      recActive = false;
+      btn.classList.remove("active");
+      btn.textContent = "● Record meeting";
+      btn.disabled = false;
+    }
+  }
+});
+
 // ------------------------------------------------------------------ sync
 
 $("sync-btn").addEventListener("click", async () => {
